@@ -1,5 +1,5 @@
 .model small
-.stack 100h
+.stack 500h         
 
 .data
     ; ==========================================================
@@ -25,7 +25,7 @@
     current_digit DW 0
     weight_ptr DW 0
     temp_accum DW 0
-    msg_res DB 'Prediction: $'
+    msg_res DB 'AI Prediction: $'
     msg_clr DB 'Draw Naturally | Enter:Scan | C:Clear$'
 
 .code
@@ -34,48 +34,55 @@ main PROC
     MOV DS, AX
 
 restart_vga:
-    ; --- MANDATORY MEMORY WIPE ---
+    ; Buffer Flush
+    MOV AH, 0Ch
+    MOV AL, 0
+    INT 21h
+
+    ; Clear Grid Array
     MOV CX, 64
     MOV DI, OFFSET user_grid
-wipe_array:
+clear_loop:
     MOV WORD PTR [DI], 0
     ADD DI, 2
-    LOOP wipe_array
+    LOOP clear_loop
 
+    ; Mode 13h
     MOV AX, 0013h
     INT 10h
     CALL draw_ui
 
-    MOV AX, 0000h
+    ; Init Mouse
+    MOV AX, 0
     INT 33h
-    MOV AX, 0001h
+    MOV AX, 1
     INT 33h
 
 mouse_loop:
-    MOV AH, 01h
+    MOV AH, 01h         
     INT 16h
-    JZ check_mouse_status
+    JZ check_mouse_now
 
-    MOV AH, 00h
+    MOV AH, 00h         
     INT 16h
     CMP AL, 13          ; Enter
-    JE start_scan_jmp
-    CMP AL, 'c'         ; Clear
-    JE restart_vga_jmp
+    JE go_to_scan
+    CMP AL, 'c'
+    JE go_to_restart
     CMP AL, 'C'
-    JE restart_vga_jmp
+    JE go_to_restart
     CMP AL, 27          ; Esc
-    JE exit_program_jmp
+    JE go_to_exit
     JMP mouse_loop
 
-restart_vga_jmp: JMP restart_vga
-start_scan_jmp: JMP perform_scan
-exit_program_jmp: JMP exit_now
+go_to_restart: JMP restart_vga
+go_to_scan: JMP perform_scan
+go_to_exit: JMP exit_now
 
-check_mouse_status:
-    MOV AX, 0003h
+check_mouse_now:
+    MOV AX, 3
     INT 33h
-    TEST BX, 1          ; Left Click
+    TEST BX, 1          
     JZ mouse_loop
 
     SHR CX, 1           
@@ -122,97 +129,94 @@ exit_now:
     INT 21h
 
 perform_scan:
-    MOV AX, 0002h
+    MOV AX, 2           ; Hide mouse
     INT 33h
-    
-    ; --- RE-CLEAN GRID BEFORE SCAN ---
-    MOV CX, 64
-    MOV DI, OFFSET user_grid
-re_wipe:
-    MOV WORD PTR [DI], 0
-    ADD DI, 2
-    LOOP re_wipe
-
     MOV DI, 0
     MOV DX, 20
-scan_rows:
+scan_row:
     CMP DX, 148
-    JGE start_ai
+    JGE run_inference
     MOV CX, 80
-scan_cols:
+scan_col:
     CMP CX, 208
-    JGE next_row_label
+    JGE next_row_lbl
     PUSH CX
     PUSH DX
-    CALL count_block_pixels
+    CALL count_pixels
     POP DX
     POP CX
     
-    ; Accuracy threshold: 4 pixels = Input active
-    CMP AX, 4           
-    JB skip_px_store
-    MOV AX, 1           
+    ; --- NEW: THREE-LEVEL QUANTIZED SCALING ---
+    CMP AX, 2           ; Less than 2 pixels? -> Empty
+    JB set_empty
+    CMP AX, 12          ; Between 2 and 12 pixels? -> Light Ink
+    JBE set_medium
+    MOV AX, 3           ; Heavy intersection/thick stroke -> Heavy Ink
+    JMP store_px_val
+set_medium:
+    MOV AX, 1
+    JMP store_px_val
+set_empty:
+    XOR AX, AX
+store_px_val:
     MOV user_grid[DI], AX
-skip_px_store:
     ADD DI, 2
     ADD CX, 16
-    JMP scan_cols
-next_row_label:
+    JMP scan_col
+next_row_lbl:
     ADD DX, 16
-    JMP scan_rows
+    JMP scan_row
 
-start_ai:
+run_inference:
     MOV current_digit, 0
     MOV best_score, -32768
     MOV weight_ptr, OFFSET weight_0
 
-ai_loop:
+eval_digit:
     CMP current_digit, 10
-    JGE display_output
-    
+    JGE show_results
     MOV BX, current_digit
     SHL BX, 1
     MOV AX, biases[BX]
     MOV temp_accum, AX
-    
     MOV CX, 64
     MOV SI, weight_ptr
     MOV DI, 0
-calc_dot:
+dot_p:
     MOV AX, user_grid[DI]
     TEST AX, AX
-    JZ next_dot_px
-    MOV AX, [SI]
+    JZ skip_dot
+    MOV BX, [SI]
+    IMUL BX             ; Signed Multiplication: AX = Weight * Input (1 or 3)
     ADD temp_accum, AX
-next_dot_px:
+skip_dot:
     ADD SI, 2
     ADD DI, 2
     DEC CX
-    JNZ calc_dot
-
+    JNZ dot_p
+    
     MOV weight_ptr, SI
     MOV AX, temp_accum
-    
-    ; Signed comparison
     CMP AX, best_score
-    JLE next_ai_digit
+    JLE nxt_digit
     MOV best_score, AX
     MOV BX, current_digit
     MOV best_digit, BL
-next_ai_digit:
+nxt_digit:
     INC current_digit
-    JMP ai_loop
+    JMP eval_digit
 
-display_output:
-    MOV AX, 0003h
+show_results:
+    MOV AX, 0003h       ; Text Mode
     INT 10h
-    MOV AH, 09h
+    MOV AH, 9
     MOV DX, OFFSET msg_res
     INT 21h
     MOV AL, best_digit
     ADD AL, '0'
     MOV AH, 0Eh
     INT 10h
+    
     MOV AH, 00h
     INT 16h
     JMP restart_vga
@@ -223,7 +227,7 @@ draw_ui PROC
     MOV AX, 0A000h
     MOV ES, AX
     MOV DX, 20
-h_lines:
+h_grid:
     MOV BX, DX
     SHL BX, 6
     MOV DI, BX
@@ -235,11 +239,11 @@ h_lines:
     REP STOSB
     ADD DX, 16
     CMP DX, 164
-    JNE h_lines
+    JNE h_grid
     MOV CX, 80
-v_lines:
+v_grid:
     MOV DX, 20
-v_px_loop:
+v_px:
     MOV BX, DX
     SHL BX, 6
     MOV DI, BX
@@ -249,23 +253,23 @@ v_px_loop:
     MOV BYTE PTR ES:[DI], 8
     INC DX
     CMP DX, 149
-    JNE v_px_loop
+    JNE v_px
     ADD CX, 16
     CMP CX, 208
-    JNE v_lines
-    ; Line 240 Fix
+    JNE v_grid
+    
     MOV AH, 02h
     MOV BH, 0
     MOV DH, 22
     MOV DL, 4
     INT 10h
     MOV DX, OFFSET msg_clr
-    MOV AH, 09h
+    MOV AH, 9
     INT 21h
     RET
 draw_ui ENDP
 
-count_block_pixels PROC
+count_pixels PROC
     PUSH DS
     MOV AX, 0A000h
     MOV DS, AX
@@ -282,18 +286,18 @@ cy_loop:
     MOV BP, 16
 cx_loop:
     CMP BYTE PTR [SI], 15
-    JNE skip_px_inc
+    JNE s_px
     INC AX
-skip_px_inc:
+s_px:
     INC SI
     DEC BP
     JNZ cx_loop
-    POP SI
+    pop SI
     ADD SI, 320
     DEC BX
     JNZ cy_loop
     POP DS
     RET
-count_block_pixels ENDP
+count_pixels ENDP
 
 END main
