@@ -29,10 +29,18 @@
     msg_clr DB 'Draw Naturally | Enter:Scan | C:Clear$'
 
 .code
+; =================================================================================
+; MODULE: MAIN RUNTIME SYSTEM
+1; Controls Segment Initialization, Event Orchestration, and Core Process Lifecycles
+; =================================================================================
 main PROC
     MOV AX, @data
     MOV DS, AX
 
+; ---------------------------------------------------------------------------------
+; SUB-MODULE: VGA GRAPHICS & SOFTWARE ENVIRONMENT INITIALIZATION
+; Flushes historical keystroke data structures, wipes data buffers, sets up 13h video
+; ---------------------------------------------------------------------------------
 restart_vga:
     ; Buffer Flush
     MOV AH, 0Ch
@@ -58,6 +66,10 @@ clear_loop:
     MOV AX, 1
     INT 33h
 
+; ---------------------------------------------------------------------------------
+; SUB-MODULE: ASYNCHRONOUS EVENT MONITORING LOOP
+; Intercepts real-time physical keyboard interrupts and redirects to operational loops
+; ---------------------------------------------------------------------------------
 mouse_loop:
     MOV AH, 01h         
     INT 16h
@@ -75,17 +87,31 @@ mouse_loop:
     JE go_to_exit
     JMP mouse_loop
 
+; ---------------------------------------------------------------------------------
+; INTER-SEGMENT MEMORY TRAMPOLINES
+; Required to resolve short/near unconditional jump displacement limitations in 16-bit real mode
+; ---------------------------------------------------------------------------------
 go_to_restart: JMP restart_vga
 go_to_scan: JMP perform_scan
 go_to_exit: JMP exit_now
 
+; ---------------------------------------------------------------------------------
+; SUB-MODULE: PHYSICAL MOUSE COORDINATE RESOLUTION & GRAPHICS INJECTION ENGINE
+; Tracks continuous hardware mouse states, performs matrix scaling, and draws onto VRAM
+; ---------------------------------------------------------------------------------
 check_mouse_now:
     MOV AX, 3
     INT 33h
     TEST BX, 1          
     JZ mouse_loop
 
+    ; !!! CRITICAL HARDWARE COMPENSATOR !!!
+    ; In VGA Mode 13h, the Microsoft Mouse Driver preserves an internal 640-pixel coordinate grid 
+    ; horizontally. Shifting right by 1 bit performs a high-speed division by 2 to perfectly map 
+    ; the mouse position onto the actual 320-pixel physical screen buffer.
     SHR CX, 1           
+    
+    ; Spatial Bounding Box: Restricts mouse draw capabilities strictly to the 8x8 drawable canvas area
     CMP CX, 81
     JL mouse_loop
     CMP CX, 206
@@ -95,7 +121,10 @@ check_mouse_now:
     CMP DX, 146
     JG mouse_loop
 
-    ; 5x5 Fat Brush
+    ; !!! TRICKY VRAM ROW ADDRESS CALCULATION !!!
+    ; Standard addressing formula: Offset = (Y * 320) + X. 
+    ; To avoid the processing cost of the hardware IMUL instruction, this routine uses bit shifts:
+    ; (Y * 64) + (Y * 256) = Y * 320.
     MOV AX, 0A000h
     MOV ES, AX
     MOV BX, DX
@@ -103,12 +132,12 @@ check_mouse_now:
     MOV SI, 5
 brush_y:
     PUSH BX
-    SHL BX, 6
-    MOV DI, BX
-    SHL BX, 2
-    ADD DI, BX
-    ADD DI, CX
-    SUB DI, 2
+    SHL BX, 6           ; BX = Y * 64
+    MOV DI, BX          ; Cache partial calculation
+    SHL BX, 2           ; BX = (Y * 64) * 4 = Y * 256
+    ADD DI, BX          ; DI = (Y * 256) + (Y * 64) = Y * 320 (Perfect Row Offset)
+    ADD DI, CX          ; Append Horizontal X coordinate
+    SUB DI, 2           ; Re-center brush horizontally
     MOV AL, 15
     MOV BP, 5
 brush_x:
@@ -122,12 +151,20 @@ brush_x:
     JNZ brush_y
     JMP mouse_loop
 
+; ---------------------------------------------------------------------------------
+; SUB-MODULE: SYSTEM TERMINATION CLEANUP
+; Restores text processing environment configurations before surrendering processing context
+; ---------------------------------------------------------------------------------
 exit_now:
     MOV AX, 0003h
     INT 10h
     MOV AX, 4C00h
     INT 21h
 
+; =================================================================================
+; MODULE: SCREEN MATRIX DIGITIZATION ENGINE (IMAGE SCANNER)
+; Processes visual canvas regions block-by-block and scales them into quantitative inputs
+; =================================================================================
 perform_scan:
     MOV AX, 2           ; Hide mouse
     INT 33h
@@ -146,12 +183,14 @@ scan_col:
     POP DX
     POP CX
     
-    ; --- NEW: THREE-LEVEL QUANTIZED SCALING ---
-    CMP AX, 2           ; Less than 2 pixels? -> Empty
+    ; !!! ADVANCED THREE-LEVEL QUANTIZED FEATURE SCALING !!!
+    ; Converts variable screen line widths into static mathematical features for the model.
+    ; This approach acts as a structural filter to minimize noise variations from drawing styles.
+    CMP AX, 2           ; Less than 2 pixels? -> Assign feature state 0 (Uncolored Space)
     JB set_empty
-    CMP AX, 12          ; Between 2 and 12 pixels? -> Light Ink
+    CMP AX, 12          ; Between 2 and 12 pixels? -> Assign feature state 1 (Light Ink Input)
     JBE set_medium
-    MOV AX, 3           ; Heavy intersection/thick stroke -> Heavy Ink
+    MOV AX, 3           ; Heavy stroke intersection (>12 px) -> Assign feature state 3 (Heavy Ink Input)
     JMP store_px_val
 set_medium:
     MOV AX, 1
@@ -167,6 +206,10 @@ next_row_lbl:
     ADD DX, 16
     JMP scan_row
 
+; =================================================================================
+; MODULE: NEURAL NETWORK INFERENCE ENGINE (MATRIX COMPUTATION MACHINE)
+; Calculates the linear activation equations for all digits using vector dot-products
+; =================================================================================
 run_inference:
     MOV current_digit, 0
     MOV best_score, -32768
@@ -184,10 +227,15 @@ eval_digit:
     MOV DI, 0
 dot_p:
     MOV AX, user_grid[DI]
+    
+    ; !!! NEURAL NETWORK PERFORMANCE OPTIMIZATION !!!
+    ; Evaluates if input feature is zero. If true, skipping the multiplication phase 
+    ; bypassing the execution latency of the IMUL instruction entirely for blank grid cells.
     TEST AX, AX
     JZ skip_dot
+    
     MOV BX, [SI]
-    IMUL BX             ; Signed Multiplication: AX = Weight * Input (1 or 3)
+    IMUL BX             ; Signed Multiplication: AX = Weight * Input Feature State
     ADD temp_accum, AX
 skip_dot:
     ADD SI, 2
@@ -195,6 +243,7 @@ skip_dot:
     DEC CX
     JNZ dot_p
     
+    ; Softmax Approximation Tracking: Compares result and stores max activation classification record
     MOV weight_ptr, SI
     MOV AX, temp_accum
     CMP AX, best_score
@@ -206,14 +255,19 @@ nxt_digit:
     INC current_digit
     JMP eval_digit
 
+; ---------------------------------------------------------------------------------
+; SUB-MODULE: DATA TRANSFORMATION & USER OUTPUT DISPLAY ROUTINE
+; Converts internal prediction digits into ASCII characters and outputs them to screen
+; ---------------------------------------------------------------------------------
 show_results:
     MOV AX, 0003h       ; Text Mode
     INT 10h
     MOV AH, 9
     MOV DX, OFFSET msg_res
     INT 21h
+    
     MOV AL, best_digit
-    ADD AL, '0'
+    ADD AL, '0'         ; Mathematical conversion from raw integer to displayable ASCII code
     MOV AH, 0Eh
     INT 10h
     
@@ -223,6 +277,10 @@ show_results:
 
 main ENDP
 
+; =================================================================================
+; MODULE: INTERFACE LAYOUT RENDERER (UI ENGINE)
+; Draws structural grid border graphics boundaries inside the 0A000h Video Segment
+; =================================================================================
 draw_ui PROC
     MOV AX, 0A000h
     MOV ES, AX
@@ -269,6 +327,10 @@ v_px:
     RET
 draw_ui ENDP
 
+; =================================================================================
+; MODULE: SUB-GRID DENSITY PIXEL SAMPLER
+; Sweeps local 16x16 pixel macro-blocks to analyze active drawing weight profiles
+; =================================================================================
 count_pixels PROC
     PUSH DS
     MOV AX, 0A000h
@@ -293,7 +355,7 @@ s_px:
     DEC BP
     JNZ cx_loop
     pop SI
-    ADD SI, 320
+    ADD SI, 320         ; Steps downstream exactly one full row height inside linear VRAM
     DEC BX
     JNZ cy_loop
     POP DS
